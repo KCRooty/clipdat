@@ -108,8 +108,9 @@ const fn colors(c: [u32; 9]) -> Colors {
     }
 }
 
-/// De serie. Las seis primeras salen de los temas de OBS Studio, con los grises del texto ajustados para que se lean.
-pub const PRESETS: [(&str, Colors); 7] = [
+/// De serie. Las seis primeras salen de los temas de OBS Studio y Soundpad de su tema oscuro, con los grises del texto
+/// ajustados para que se lean. KC Downloader es la del programa de Static Forge.
+pub const PRESETS: [(&str, Colors); 9] = [
     ("Yami", colors([0x1D1F26, 0x272A33, 0x13141A, 0x323540, 0x3C404D, 0x284CB8, 0xFFFFFF, 0xB4B4B4, 0xF0808F])),
     ("Acri", colors([0x101010, 0x181819, 0x090909, 0x28282A, 0x162458, 0x2A3A75, 0xFFFFFF, 0xB4B4B4, 0xF0808F])),
     ("Classic", colors([0x3A393A, 0x1F1E1F, 0x2E2D2E, 0x464546, 0x4C4C4C, 0x21476D, 0xFFFFFF, 0xC4C4C4, 0xF79AA6])),
@@ -117,6 +118,16 @@ pub const PRESETS: [(&str, Colors); 7] = [
     ("Light", colors([0xD3D3D3, 0xE5E5E5, 0xC1C1C1, 0xECECEC, 0xF5F5F5, 0x8CB5FF, 0x0A0A0A, 0x424242, 0x8E1228])),
     ("Rachni", colors([0x31363B, 0x232629, 0x222528, 0x2A2E32, 0x3B4147, 0x914C67, 0xFFFFFF, 0xBFC3C6, 0xF58FB0])),
     ("Static Forge", colors([0x15131C, 0x1F1C2A, 0x0E0C14, 0x2A2638, 0x353046, 0x5E45D6, 0xF4F1FB, 0xB5AFC6, 0xFF8A94])),
+    ("Soundpad", colors([0x202020, 0x323232, 0x282828, 0x373737, 0x4E4E4E, 0x41A6DA, 0xF0F0F0, 0xBEBEBE, 0xFF8F8F])),
+    (
+        "KC Downloader",
+        Colors {
+            meter_low: hex(0x3DD68C),
+            meter_mid: hex(0xF5B544),
+            meter_high: hex(0xF06A6A),
+            ..colors([0x0E1014, 0x161920, 0x0B0D10, 0x1D212A, 0x2A2F3A, 0x7B61FF, 0xE7E9EE, 0x8D93A3, 0xF06A6A])
+        },
+    ),
 ];
 
 impl Palette {

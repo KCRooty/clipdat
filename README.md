@@ -2,7 +2,7 @@
 
 Guarda los últimos segundos de lo que estabas jugando. Sin cuenta, sin telemetría, sin red social y sin marca de agua: el programa no se conecta a internet.
 
-Estado: en desarrollo (0.0.1). Funciona en Windows. En Linux solo está la parte común; falta la captura.
+Estado: primera versión de prueba (0.1.0). Funciona en Windows. En Linux solo está la parte común; falta la captura.
 
 ## Qué hace ya (Windows)
 
@@ -11,13 +11,19 @@ Estado: en desarrollo (0.0.1). Funciona en Windows. En Linux solo está la parte
 - Comprime con el chip de vídeo de la gráfica (NVIDIA, AMD o Intel), en HEVC o H.264.
 - Sonido del PC y del micro, juntos o en pistas separadas.
 - Ventana con la distribución de OBS Studio: clips con miniatura, juegos, mezclador de audio en vivo, controles y barra de estado.
-- Colores a tu gusto: siete paletas de serie y cada color editable. Las tuyas se guardan y se comparten como texto.
+- Colores a tu gusto: nueve paletas de serie y cada color editable. Las tuyas se guardan y se comparten como texto.
 - Icono en la bandeja, avisos, español e inglés.
 - Sigue grabando si se apaga un monitor, cambia la resolución o cambias de auriculares.
 
 No viene con ningún atajo puesto: la primera vez se abren los ajustes para que elijas el que quieras.
 
 La ventana es un proceso aparte: al cerrarla deja de gastar y Clipdat sigue guardando en segundo plano.
+
+## Instalar
+
+Descarga el zip de [Releases](https://github.com/KCRooty/clipdat/releases), descomprímelo donde quieras y abre `clipdat.exe`. No instala nada. Hace falta Windows 10 2004 o posterior y una gráfica con codificador de vídeo.
+
+El exe no está firmado: Windows puede avisar la primera vez que lo abras.
 
 ## Ajustes
 
@@ -27,6 +33,8 @@ Botón Ajustes de la ventana o del icono. También se pueden cambiar a mano: es 
 
     cargo build --release
     cargo test
+
+`publicar.ps1` hace el zip de las versiones.
 
 Para probar cambios sin esperar a la optimización final: `cargo build --profile rapido`.
 
@@ -57,4 +65,4 @@ Los colores que falten salen de Yami. Si una combinación cuesta de leer, los aj
 
 GPL-3.0-or-later. Static Forge.
 
-Seis de las paletas siguen los colores de los temas de OBS Studio. Clipdat no tiene relación con el proyecto OBS.
+Algunas paletas siguen los colores de OBS Studio y de Soundpad. Clipdat no tiene relación con ninguno de los dos.
