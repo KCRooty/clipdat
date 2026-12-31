@@ -1,4 +1,5 @@
 //! La ventana, con la distribución de OBS. Vive en su propio proceso y solo mientras está abierta.
+mod editor;
 mod library;
 mod settings;
 mod theme;
@@ -33,15 +34,16 @@ struct App {
     notice: Option<(String, Instant, bool)>,
     library: library::Library,
     library_folder: PathBuf,
+    editor: Option<editor::Editor>,
     choosing: Option<settings::Choosing>,
     screens: Vec<String>,
     /// lo que está pintado y el nombre que se está escribiendo para guardarlo
     painted: Colors,
     palette_name: String,
-    shot: Option<(PathBuf, Instant)>,
+    shot: Option<(PathBuf, Instant)>, // cuándo hacerla
 }
 
-pub fn run(path: PathBuf, config: Result<Config, String>, settings: bool, page: Option<usize>, shot: Option<PathBuf>, zoom: Option<f32>) -> Result<(), String> {
+pub fn run(path: PathBuf, config: Result<Config, String>, settings: bool, page: Option<usize>, shot: Option<(PathBuf, Duration)>, zoom: Option<f32>) -> Result<(), String> {
     let (saved, broken) = match config {
         Ok(c) => (prepare(c), None),
         Err(e) => (prepare(Config::default()), Some(e)),
@@ -78,11 +80,12 @@ pub fn run(path: PathBuf, config: Result<Config, String>, settings: bool, page: 
                 levels: [-60.0; 2],
                 drawn: Instant::now(),
                 notice: None,
+                editor: None,
                 choosing: None,
                 screens: shell::screens(),
                 painted: colors,
                 palette_name: String::new(),
-                shot: shot.map(|p| (p, Instant::now())),
+                shot: shot.map(|(p, d)| (p, Instant::now() + d)),
             }))
         }),
     )
@@ -259,7 +262,7 @@ impl eframe::App for App {
         self.ask();
         let dt = self.drawn.elapsed().as_secs_f32();
         self.drawn = Instant::now();
-        let meters = awake && self.page.is_none() && self.motor.running;
+        let meters = awake && self.page.is_none() && self.editor.is_none() && self.motor.running;
         if meters {
             for (l, p) in self.levels.iter_mut().zip(shell::peaks()) {
                 *l = db(p).max(*l - 24.0 * dt).max(-60.0);
@@ -267,8 +270,8 @@ impl eframe::App for App {
         }
         // detrás de un juego casi no trabaja
         ctx.request_repaint_after(Duration::from_millis(if meters { 40 } else if awake { 1000 } else { 10_000 }));
-        if let Some((path, since)) = &self.shot {
-            if since.elapsed() > Duration::from_secs(4) {
+        if let Some((path, when)) = &self.shot {
+            if Instant::now() > *when {
                 let path = path.clone();
                 self.shot = None;
                 let ctx2 = ctx.clone();
@@ -292,7 +295,16 @@ impl eframe::App for App {
         }
         match self.page {
             Some(p) => self.settings(ui, p),
-            None => self.main(ui),
+            None => match self.editor.take() {
+                Some(mut e) => {
+                    if self.editor(ui, &mut e) {
+                        self.editor = Some(e);
+                    } else {
+                        ui.ctx().request_repaint();
+                    }
+                }
+                None => self.main(ui),
+            },
         }
     }
 
@@ -301,6 +313,9 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        if let Some(e) = self.editor.take() {
+            e.close();
+        }
         // por si se cierra a mitad de elegir un atajo
         shell::tell(shell::WM_HOLD_KEYS, 0);
     }

@@ -41,6 +41,9 @@ pub struct Library {
     filter: Option<String>,
     selected: Option<PathBuf>,
     rename: Option<String>,
+    root: PathBuf,
+    /// corte guardado que aún no ha salido en la lista
+    pending: Option<PathBuf>,
 }
 
 /// Clips de la carpeta y de sus subcarpetas directas. `known` evita releer lo que no ha cambiado.
@@ -91,7 +94,7 @@ impl Library {
         let awake = Arc::new(AtomicBool::new(true));
         let (folder, folder_rx) = channel::<PathBuf>();
         let (found_tx, found) = channel();
-        let (a, c) = (awake.clone(), ctx.clone());
+        let (a, c, home) = (awake.clone(), ctx.clone(), root.clone());
         std::thread::spawn(move || {
             let (mut root, mut known, mut last) = (root, HashMap::new(), None);
             loop {
@@ -127,7 +130,7 @@ impl Library {
                 c.request_repaint();
             }
         });
-        Library { folder, found, awake, items: None, ask_thumb, got_thumb, thumbs: HashMap::new(), filter: None, selected: None, rename: None }
+        Library { folder, found, awake, items: None, ask_thumb, got_thumb, thumbs: HashMap::new(), filter: None, selected: None, rename: None, root: home, pending: None }
     }
 
     pub fn watch(&mut self, on: bool) {
@@ -138,13 +141,25 @@ impl Library {
         self.items = None;
         self.selected = None;
         self.filter = None;
+        self.root = p.clone();
         let _ = self.folder.send(p);
+    }
+
+    /// Un corte recién guardado: se elige y se vuelve a leer la carpeta.
+    pub fn saved(&mut self, p: PathBuf) {
+        self.thumbs.retain(|k, _| k.0 != p); // al sustituir conserva la fecha, así que la miniatura vieja parecería buena
+        self.pending = Some(p);
+        self.rename = None;
+        let _ = self.folder.send(self.root.clone());
     }
 
     fn update(&mut self, ctx: &egui::Context) {
         while let Ok(r) = self.found.try_recv() {
             self.items = Some(r);
             let list = self.list();
+            if self.pending.as_ref().is_some_and(|p| list.iter().any(|i| &i.path == p)) {
+                self.selected = self.pending.take();
+            }
             let gone = |p: &PathBuf| !list.iter().any(|i| &i.path == p);
             if self.selected.as_ref().is_some_and(gone) {
                 self.selected = None;
@@ -440,6 +455,9 @@ impl App {
             }
             if ui.add(main_button(t("Reproducir", "Play"))).clicked() {
                 shell::open(&i.path);
+            }
+            if ui.add_enabled(i.seconds.is_some(), egui::Button::new(t("Editar", "Edit"))).on_hover_text(t("Cortar el inicio y el final", "Trim the start and the end")).clicked() {
+                self.edit_clip(ui.ctx(), &i.path);
             }
             if ui.button(t("Mostrar en la carpeta", "Show in folder")).clicked() {
                 shell::reveal(&i.path);

@@ -96,7 +96,7 @@ impl Video {
             set(&CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_PeakConstrainedVBR.0 as u32);
             set(&CODECAPI_AVEncCommonMeanBitRate, p.bitrate);
             set(&CODECAPI_AVEncCommonMaxBitRate, p.bitrate + p.bitrate / 2);
-            set(&CODECAPI_AVEncMPVGOPSize, p.fps * 2);
+            set(&CODECAPI_AVEncMPVGOPSize, p.fps); // uno por segundo: es donde el editor puede empezar un corte
             set(&CODECAPI_AVEncMPVDefaultBPictureCount, 0);
         }
         let out = common(subtype(p.codec))?;

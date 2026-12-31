@@ -8,6 +8,7 @@ Lectura: herramienta de escritorio para quien ya usa OBS. ENERGY 1 / RHYTHM 1 / 
 
 - **Arriba**, donde OBS pone la vista previa: la biblioteca de clips, sobre el fondo más oscuro.
 - **Abajo**, paneles con título: Juegos, Clip, Mezclador de audio y Controles.
+- **Editor**: ocupa el sitio de la biblioteca y los paneles; vídeo arriba, y un panel Cortar con la línea de tiempo. Las rayas marcan dónde puede empezar un corte.
 - **Al pie**, barra de estado: avisos, fotogramas perdidos, REC, CPU y fps.
 - **Ajustes**: categorías a la izquierda, grupos a la derecha y Aceptar, Cancelar y Aplicar abajo.
 

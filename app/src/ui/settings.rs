@@ -465,10 +465,10 @@ impl App {
         });
         let v = &mut e.video;
         group(ui, t("Codificador", "Encoder"), |ui| {
-            row(ui, t("Formato", "Format"), t("H.265 se ve mejor con el mismo tamaño. H.264 lo abre cualquier programa", "H.265 looks better at the same size. H.264 opens in any program"), |ui| {
+            row(ui, t("Formato", "Format"), t("H.264 se abre en todas partes. H.265 se ve mejor con el mismo tamaño, pero muchos Windows no lo reproducen sin una extensión", "H.264 opens everywhere. H.265 looks better at the same size, but many Windows PCs cannot play it without an extension"), |ui| {
                 let mut c = if matches!(v.codec.to_lowercase().as_str(), "h264" | "avc") { "h264" } else { "hevc" }.to_string();
                 let before = c.clone();
-                options(ui, "formato", &mut c, &[("hevc".into(), "H.265 (HEVC)".into()), ("h264".into(), "H.264".into())]);
+                options(ui, "formato", &mut c, &[("h264".into(), "H.264".into()), ("hevc".into(), "H.265 (HEVC)".into())]);
                 if c != before {
                     v.codec = c;
                 }

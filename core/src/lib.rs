@@ -3,6 +3,7 @@ pub mod config;
 pub mod mp4;
 pub mod palette;
 pub mod ring;
+pub mod trim;
 
 use std::sync::Arc;
 

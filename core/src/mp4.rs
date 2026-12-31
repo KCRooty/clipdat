@@ -13,6 +13,8 @@ pub enum Track {
     /// `headers`: los NAL SPS/PPS(/VPS) en Annex B
     Video { codec: VideoCodec, width: u32, height: u32, headers: Vec<u8> },
     Aac { rate: u32, channels: u16, bitrate: u32, asc: Vec<u8>, name: String },
+    /// Pista de otro MP4, copiada sin tocar: `stsd` es el contenido de esa caja; `tick`, lo que dura un bloque de sonido
+    Copy { stsd: Vec<u8>, scale: u32, width: u32, height: u32, tick: u32, name: String },
 }
 
 struct Sample {
@@ -151,6 +153,7 @@ fn descriptor(tag: u8, body: &[u8]) -> Vec<u8> {
 
 fn stsd(t: &Track) -> Vec<u8> {
     let entry = match t {
+        Track::Copy { stsd, .. } => return bx(b"stsd", &[stsd]),
         Track::Video { codec, width, height, headers } => {
             let mut e = vec![0u8; 78];
             e[7] = 1;
@@ -250,14 +253,16 @@ fn trak(id: u32, t: &Track, s: &[Sample], t0: i64, end: i64, total_ms: u32) -> V
     let (scale, w, h) = match t {
         Track::Video { width, height, .. } => (VIDEO_SCALE, *width, *height),
         Track::Aac { rate, .. } => (*rate, 0, 0),
+        Track::Copy { scale, width, height, .. } => (*scale, *width, *height),
     };
+    let tick = if let Track::Copy { tick, .. } = t { *tick } else { 1024 };
     let video = w > 0;
-    let at = |pts: i64| ((pts - s[0].pts) as i128 * scale as i128 / SECOND as i128) as i64;
+    let at = |pts: i64| (((pts - s[0].pts) as i128 * scale as i128 + SECOND as i128 / 2) / SECOND as i128) as i64;
     // duraciones: la diferencia de tiempos absolutos, para que el redondeo no se acumule
     let mut stts: Vec<(u32, u32)> = Vec::new();
     for i in 0..s.len() {
         let d = if !video {
-            1024
+            tick
         } else if i + 1 < s.len() {
             (at(s[i + 1].pts) - at(s[i].pts)).max(1) as u32
         } else {
@@ -295,10 +300,11 @@ fn trak(id: u32, t: &Track, s: &[Sample], t0: i64, end: i64, total_ms: u32) -> V
         &[&be(&[if video || id == 2 { 3 } else { 2 }, 0, 0, id, 0, total_ms, 0, 0, if video { 0 } else { 1 }, if video { 0 } else { 0x0100_0000 }]), &be(&MATRIX), &be(&[w << 16, h << 16])],
     );
     let mdhd = bx(b"mdhd", &[&be(&[0x0100_0000, 0, 0, 0, 0, scale]), &dur.to_be_bytes(), &be(&[0x55c4_0000])]);
-    let (kind, name, mhd) = match t {
-        Track::Video { .. } => (b"vide", "Video", bx(b"vmhd", &[&be(&[1, 0, 0])])),
-        Track::Aac { name, .. } => (b"soun", name.as_str(), bx(b"smhd", &[&be(&[0, 0])])),
+    let name = match t {
+        Track::Video { .. } => "Video",
+        Track::Aac { name, .. } | Track::Copy { name, .. } => name,
     };
+    let (kind, mhd) = if video { (b"vide", bx(b"vmhd", &[&be(&[1, 0, 0])])) } else { (b"soun", bx(b"smhd", &[&be(&[0, 0])])) };
     let hdlr = bx(b"hdlr", &[&be(&[0, 0]), kind, &[0; 12], name.as_bytes(), &[0]]);
     let dinf = bx(b"dinf", &[&bx(b"dref", &[&be(&[0, 1]), &bx(b"url ", &[&be(&[1])])])]);
     let minf = bx(b"minf", &[&mhd, &dinf, &bx(b"stbl", &[&stbl.concat()])]);

@@ -40,7 +40,7 @@ pub struct Video {
     pub height: u32,
     pub fps: u32,
     pub bitrate_mbps: f32,
-    /// "hevc" o "h264"
+    /// "h264" (se abre en todas partes) o "hevc" (mejor imagen con el mismo tamaño, pero a Windows le suele faltar)
     pub codec: String,
     pub cursor: bool,
     /// true: no se graban los fotogramas repetidos (gasta menos). false: ritmo fijo, para editores que lo pidan
@@ -82,7 +82,7 @@ impl Default for Config {
 
 impl Default for Video {
     fn default() -> Self {
-        Video { monitor: 0, height: 1080, fps: 60, bitrate_mbps: 12.0, codec: "hevc".into(), cursor: true, variable_fps: true }
+        Video { monitor: 0, height: 1080, fps: 60, bitrate_mbps: 12.0, codec: "h264".into(), cursor: true, variable_fps: true }
     }
 }
 

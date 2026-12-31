@@ -1,6 +1,7 @@
 mod audio;
 mod encoder;
 mod gpu;
+pub mod player;
 pub mod shell;
 mod tray;
 
@@ -187,7 +188,7 @@ fn video_loop(s: &Shared, c: &Config, pattern: bool) -> Result<()> {
     let v = &c.video;
     let gpu = gpu::Gpu::new()?;
     let mut src = if pattern { gpu::Source::Pattern(gpu::Pattern::new(&gpu)?) } else { gpu::Source::Screen(gpu::Screen::new(&gpu, v.monitor, v.cursor)?) };
-    let codec = c.codec().unwrap_or(VideoCodec::Hevc);
+    let codec = c.codec().unwrap_or(VideoCodec::H264);
     let size = out_size(src.size(), v.height);
     let mut conv = gpu::Converter::new(&gpu, src.size(), size, v.fps)?;
     let mut enc = encoder::Video::new(
@@ -455,6 +456,8 @@ pub fn prepare(mut c: Config) -> Config {
     if c.folder.as_os_str().is_empty() {
         c.folder = PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join("Videos").join("Clipdat");
     }
+    // con barras de las otras, las miniaturas y la papelera de Windows no encuentran el archivo
+    c.folder = c.folder.components().collect();
     let lang = unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() } & 0x3ff;
     ENGLISH.store(c.language == "en" || (c.language != "es" && lang != 0x0a), Relaxed);
     c
@@ -479,7 +482,13 @@ pub fn usage() -> (f64, f64) {
     }
 }
 
-/// Solo para las fotos de prueba: `--page 0..4`
+/// Solo para las fotos de prueba: `--shot foto.ppm [--after segundos]`
+fn shot(args: &[String]) -> Option<(PathBuf, Duration)> {
+    let after = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1));
+    Some((after("--shot")?.into(), Duration::from_secs(after("--after").and_then(|s| s.parse().ok()).unwrap_or(4))))
+}
+
+/// Solo para las fotos de prueba: `--page 0..5`
 fn first_page(args: &[String]) -> Option<usize> {
     args.iter().position(|a| a == "--page").and_then(|i| args.get(i + 1)?.parse().ok())
 }
@@ -569,7 +578,7 @@ pub fn main() -> i32 {
             shell::show_open_window();
             return 0;
         }
-        return match crate::ui::run(path, loaded, section == "settings", first_page(&args), after("--shot").map(PathBuf::from), after("--zoom").and_then(|z| z.parse().ok())) {
+        return match crate::ui::run(path, loaded, section == "settings", first_page(&args), shot(&args), after("--zoom").and_then(|z| z.parse().ok())) {
             Ok(()) => 0,
             Err(e) => {
                 tray::alert(&e);
