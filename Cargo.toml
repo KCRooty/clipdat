@@ -1,0 +1,22 @@
+[workspace]
+resolver = "2"
+members = ["core", "app"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2021"
+authors = ["Static Forge"]
+license = "GPL-3.0-or-later"
+
+# cargo build --profile rapido: para probar cambios sin esperar a la optimización final
+[profile.rapido]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = true

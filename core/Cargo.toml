@@ -1,0 +1,11 @@
+[package]
+name = "clipdat-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Parte comun de Clipdat: bufer de repeticion, MP4 y ajustes. Sin nada del sistema operativo."
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "0.9"
