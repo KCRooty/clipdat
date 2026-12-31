@@ -72,6 +72,12 @@ impl Ring {
         Some(Clip { video: self.video.iter().skip(start).cloned().collect(), audio })
     }
 
+    pub fn span(&self) -> i64 {
+        let last = |t: &VecDeque<Packet>| t.back().map(|p| p.pts);
+        let end = self.audio.iter().filter_map(last).chain(last(&self.video)).max();
+        self.video.front().zip(end).map_or(0, |(a, b)| b - a.pts)
+    }
+
     pub fn clear(&mut self) {
         self.video.clear();
         self.audio.iter_mut().for_each(VecDeque::clear);

@@ -1,12 +1,13 @@
 //! Icono de la bandeja, menú, avisos y atajos de teclado.
+use super::shell::{self, *};
 use super::{front_app, key_codes, t, Engine};
-use clipdat_core::config::{Config, Hotkey, Key};
+use clipdat_core::config::Config;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
-use windows::core::{w, Result, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::*;
+use windows::core::{w, Result, HSTRING};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -16,13 +17,10 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 const WM_TRAY: u32 = WM_APP + 1;
 /// lParam: Box<Note>
 const WM_NOTE: u32 = WM_APP + 2;
-const CLIP: usize = 1;
-const RECORD: usize = 2;
 const FOLDER: usize = 3;
 const SETTINGS: usize = 4;
 const QUIT: usize = 5;
-const CHOOSE_CLIP: usize = 6;
-const CHOOSE_RECORD: usize = 7;
+const WINDOW: usize = 6;
 
 struct Note {
     title: String,
@@ -35,11 +33,15 @@ struct State {
     config: Config,
     path: PathBuf,
     told_error: bool,
+    /// cuándo empezó la grabación en marcha
+    since: Option<std::time::Instant>,
+    /// FLAG_*_TAKEN
+    taken: isize,
+    /// hay ajustes de captura por aplicar
+    restart: bool,
 }
 
 thread_local!(static STATE: RefCell<Option<State>> = const { RefCell::new(None) });
-// Ventana de elegir atajo: (ventana, qué atajo, aviso)
-thread_local!(static CHOOSING: RefCell<Option<(HWND, usize, String)>> = const { RefCell::new(None) });
 
 pub fn alert(s: &str) {
     unsafe {
@@ -98,12 +100,6 @@ fn name(p: &Path) -> String {
     p.file_name().map_or(String::new(), |s| s.to_string_lossy().into_owned())
 }
 
-fn open(p: &Path) {
-    unsafe {
-        ShellExecuteW(None, w!("open"), &HSTRING::from(p.as_os_str()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
-    }
-}
-
 fn act(h: HWND, s: &mut State, what: usize) {
     let hw = h.0 as isize;
     let sound = s.config.sound_on_save;
@@ -122,16 +118,15 @@ fn act(h: HWND, s: &mut State, what: usize) {
                 Err(x) => post(hw, t("La grabación ha fallado", "Recording failed"), x, true),
             });
             match r {
-                Ok(()) if s.config.hotkeys.record.is_empty() => post(hw, t("Grabando", "Recording"), t("Para parar, usa el menú del icono", "To stop, use the icon menu").into(), sound),
+                Ok(()) if { s.since = Some(std::time::Instant::now()); s.config.hotkeys.record.is_empty() } => post(hw, t("Grabando", "Recording"), t("Para parar, usa el menú del icono", "To stop, use the icon menu").into(), sound),
                 Ok(()) => post(hw, t("Grabando", "Recording"), format!("{} {}", s.config.hotkeys.record, t("para parar", "to stop")), sound),
                 Err(x) => post(hw, t("No se puede grabar", "Cannot record"), x, true),
             }
         }
         FOLDER => {
             let _ = std::fs::create_dir_all(&s.config.folder);
-            open(&s.config.folder);
+            shell::open(&s.config.folder);
         }
-        SETTINGS => open(&s.path),
         QUIT => unsafe {
             let _ = DestroyWindow(h);
         },
@@ -140,10 +135,12 @@ fn act(h: HWND, s: &mut State, what: usize) {
 }
 
 fn menu(h: HWND) -> usize {
-    let (rec, info, hk) = STATE.with_borrow(|s| {
-        let s = s.as_ref().unwrap();
-        (s.engine.recording(), s.engine.error().unwrap_or_else(|| s.engine.info()), s.config.hotkeys.clone())
+    let state = STATE.with(|s| {
+        let s = s.try_borrow().ok()?;
+        let s = s.as_ref()?;
+        Some((s.engine.recording(), s.engine.error().unwrap_or_else(|| s.engine.info()), s.config.hotkeys.clone()))
     });
+    let Some((rec, info, hk)) = state else { return 0 };
     unsafe {
         let Ok(m) = CreatePopupMenu() else { return 0 };
         let add = |id, s: String, f| {
@@ -154,11 +151,9 @@ fn menu(h: HWND) -> usize {
         add(CLIP, format!("{}\t{}", t("Guardar clip", "Save clip"), hk.clip), MF_STRING);
         add(RECORD, format!("{}\t{}", if rec { t("Parar grabación", "Stop recording") } else { t("Grabar", "Record") }, hk.record), MF_STRING);
         let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
-        add(CHOOSE_CLIP, t("Elegir atajo para guardar clip…", "Choose the save clip hotkey…").into(), MF_STRING);
-        add(CHOOSE_RECORD, t("Elegir atajo para grabar…", "Choose the record hotkey…").into(), MF_STRING);
-        let _ = AppendMenuW(m, MF_SEPARATOR, 0, None);
+        add(WINDOW, t("Ver mis clips", "See my clips").into(), MF_STRING);
         add(FOLDER, t("Abrir carpeta de clips", "Open clips folder").into(), MF_STRING);
-        add(SETTINGS, t("Ajustes (al guardar, reinicia Clipdat)", "Settings (restart Clipdat after saving)").into(), MF_STRING);
+        add(SETTINGS, t("Ajustes", "Settings").into(), MF_STRING);
         add(QUIT, t("Salir", "Quit").into(), MF_STRING);
         let mut p = POINT::default();
         let _ = GetCursorPos(&mut p);
@@ -177,12 +172,15 @@ fn with(h: HWND, what: usize) {
         }
         return;
     }
-    if what == CHOOSE_CLIP || what == CHOOSE_RECORD {
-        return choose(h, if what == CHOOSE_CLIP { CLIP } else { RECORD });
+    if what == WINDOW || what == SETTINGS {
+        return window(if what == WINDOW { "clips" } else { "settings" });
     }
-    STATE.with_borrow_mut(|s| {
-        if let Some(s) = s {
-            act(h, s, what);
+    // Windows puede volver a llamar a `proc` en medio de una acción: mejor saltarse una pulsación que caerse
+    STATE.with(|s| {
+        if let Ok(mut s) = s.try_borrow_mut() {
+            if let Some(s) = s.as_mut() {
+                act(h, s, what);
+            }
         }
     });
 }
@@ -190,7 +188,24 @@ fn with(h: HWND, what: usize) {
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match m {
         WM_HOTKEY => with(h, w.0),
-        WM_TRAY if matches!(l.0 as u32, WM_RBUTTONUP | WM_LBUTTONUP) => {
+        WM_TRAY if l.0 as u32 == WM_LBUTTONUP => window("clips"),
+        WM_RELOAD => reload(h),
+        WM_DO if matches!(w.0, CLIP | RECORD) => with(h, w.0),
+        WM_GAIN => STATE.with(|s| {
+            if let Ok(s) = s.try_borrow() {
+                if let Some(s) = s.as_ref() {
+                    s.engine.shared.set_gain(w.0 & 1, l.0 as f32 / PEAK_ONE);
+                }
+            }
+        }),
+        WM_QUERY => return LRESULT(query(w.0)),
+        WM_HOLD_KEYS if w.0 == 1 => {
+            for id in [CLIP, RECORD] {
+                let _ = UnregisterHotKey(Some(h), id as i32);
+            }
+        }
+        WM_HOLD_KEYS => register(h),
+        WM_TRAY if l.0 as u32 == WM_RBUTTONUP => {
             let r = menu(h);
             if r > 0 {
                 with(h, r);
@@ -198,10 +213,15 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         }
         WM_NOTE => show(h, &Box::from_raw(l.0 as *mut Note)),
         WM_TIMER => {
-            let e = STATE.with_borrow_mut(|s| {
+            front_app(); // para saber a qué se estaba jugando si luego se guarda desde la ventana
+            restart_if_needed();
+            let e = STATE.with(|s| {
+                let mut s = s.try_borrow_mut().ok()?;
                 let s = s.as_mut()?;
-                let e = s.engine.error()?;
-                (!std::mem::replace(&mut s.told_error, true)).then_some(e)
+                let e = s.engine.error();
+                // de aquí lo lee la ventana
+                let _ = SetWindowTextW(h, &HSTRING::from(e.clone().unwrap_or_else(|| s.engine.info())));
+                (!std::mem::replace(&mut s.told_error, e.is_some())).then_some(e)?
             });
             if let Some(text) = e {
                 show(h, &Note { title: t("La captura se ha parado", "Capture has stopped").into(), text, sound: true });
@@ -220,142 +240,97 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
 
 /// Pide a Windows los atajos elegidos y avisa si alguno ya es de otro programa.
 fn register(h: HWND) {
-    let Some(hk) = STATE.with_borrow(|s| s.as_ref().map(|s| s.config.hotkeys.clone())) else { return };
+    let Some(hk) = STATE.with(|s| s.try_borrow().ok()?.as_ref().map(|s| s.config.hotkeys.clone())) else { return };
     let mut taken = Vec::new();
-    for (id, k) in [(CLIP, hk.clip), (RECORD, hk.record)] {
+    let mut flags = 0;
+    for (id, k, flag) in [(CLIP, hk.clip, FLAG_CLIP_TAKEN), (RECORD, hk.record, FLAG_RECORD_TAKEN)] {
         unsafe {
             let _ = UnregisterHotKey(Some(h), id as i32);
             if let Some((m, v)) = key_codes(&k) {
                 if RegisterHotKey(Some(h), id as i32, HOT_KEY_MODIFIERS(m), v).is_err() {
                     taken.push(k);
+                    flags |= flag;
                 }
             }
         }
     }
+    STATE.with(|s| {
+        if let Ok(mut s) = s.try_borrow_mut() {
+            if let Some(s) = s.as_mut() {
+                s.taken = flags;
+            }
+        }
+    });
     if !taken.is_empty() {
-        let text = format!("{}: {}", taken.join(", "), t("ya lo usa otro programa. Elige otro en el menú del icono.", "already in use by another program. Choose another one from the icon menu."));
+        let text = format!("{}: {}", taken.join(", "), t("ya lo usa otro programa. Elige otro en los ajustes.", "already in use by another program. Choose another one in settings."));
         show(h, &Note { title: t("Atajo ocupado", "Hotkey taken").into(), text, sound: false });
     }
 }
 
-fn choose(h: HWND, which: usize) {
-    if CHOOSING.with_borrow(|c| c.is_some()) {
-        return;
-    }
-    unsafe {
-        // mientras se elige, los atajos actuales no deben dispararse
-        for id in [CLIP, RECORD] {
-            let _ = UnregisterHotKey(Some(h), id as i32);
-        }
-        let dpi = windows::Win32::UI::HiDpi::GetDpiForSystem() as i32;
-        let (w, hh) = (460 * dpi / 96, 190 * dpi / 96);
-        let (x, y) = ((GetSystemMetrics(SM_CXSCREEN) - w) / 2, (GetSystemMetrics(SM_CYSCREEN) - hh) / 2);
-        let r = CreateWindowExW(WS_EX_TOPMOST | WS_EX_DLGMODALFRAME, w!("ClipdatKeys"), w!("Clipdat"), WS_POPUP | WS_CAPTION | WS_SYSMENU, x, y, w, hh, Some(h), None, None, None);
-        match r {
-            Ok(k) => {
-                CHOOSING.set(Some((k, which, String::new())));
-                let _ = ShowWindow(k, SW_SHOW);
-                let _ = SetForegroundWindow(k);
-            }
-            Err(_) => register(h),
-        }
+/// La ventana ha cambiado los ajustes. Solo se rearranca la captura si hace falta, porque vacía el búfer.
+fn reload(h: HWND) {
+    let changed = STATE.with(|s| {
+        let Ok(mut s) = s.try_borrow_mut() else { return false };
+        let Some(s) = s.as_mut() else { return false };
+        let Ok(new) = Config::load(&s.path) else { return false };
+        let new = super::prepare(new);
+        let same = new.same_capture(&s.config);
+        s.engine.shared.set_gains(new.audio.gains());
+        s.config = new;
+        s.restart |= !same;
+        true
+    });
+    if changed {
+        register(h);
+        restart_if_needed();
     }
 }
 
-fn down(k: VIRTUAL_KEY) -> bool {
-    unsafe { GetKeyState(k.0 as i32) < 0 }
+/// Nunca a media grabación: espera a que termine.
+fn restart_if_needed() {
+    STATE.with(|s| {
+        if let Ok(mut s) = s.try_borrow_mut() {
+            if let Some(s) = s.as_mut().filter(|s| s.restart && !s.engine.recording()) {
+                s.restart = false;
+                s.told_error = false;
+                s.engine = Arc::new(Engine::start(&s.config, false));
+            }
+        }
+    });
 }
 
-/// Guarda el atajo elegido (None = sin atajo) sin pisar lo que se haya cambiado a mano en el archivo.
-fn chosen(which: usize, k: Option<Hotkey>) -> std::result::Result<(), String> {
-    let text = k.map(|k| k.to_string()).unwrap_or_default();
-    STATE.with_borrow_mut(|s| {
-        let s = s.as_mut().ok_or("")?;
-        let mut file = Config::load(&s.path)?;
-        for c in [&mut file, &mut s.config] {
-            let (this, other) = if which == CLIP { (&mut c.hotkeys.clip, &mut c.hotkeys.record) } else { (&mut c.hotkeys.record, &mut c.hotkeys.clip) };
-            if *other == text {
-                other.clear(); // la misma tecla no puede hacer las dos cosas
-            }
-            *this = text.clone();
+fn query(what: usize) -> isize {
+    STATE.with(|s| {
+        let Ok(s) = s.try_borrow() else { return 0 };
+        let Some(s) = s.as_ref() else { return 0 };
+        match what {
+            QUERY_MS => s.engine.shared.held().0.min(s.config.clip_seconds as i64 * 1000) as isize,
+            QUERY_KB => (s.engine.shared.held().1 / 1024) as isize,
+            QUERY_FLAGS => s.taken | (if s.engine.recording() { FLAG_RECORDING } else { 0 }) | (if s.engine.error().is_some() { FLAG_ERROR } else { 0 }),
+            QUERY_FRAMES => s.engine.shared.frames.load(Relaxed) as isize,
+            QUERY_DROPPED => s.engine.shared.dropped.load(Relaxed) as isize,
+            QUERY_CPU => (super::usage().1 * 1000.0) as isize,
+            QUERY_RECORDED => s.since.filter(|_| s.engine.recording()).map_or(0, |t| t.elapsed().as_millis() as isize),
+            QUERY_PEAK_PC => (s.engine.shared.take_peak(0) * PEAK_ONE) as isize,
+            QUERY_PEAK_MIC => (s.engine.shared.take_peak(1) * PEAK_ONE) as isize,
+            _ => 0,
         }
-        std::fs::write(&s.path, file.to_text()).map_err(|e| e.to_string())
     })
 }
 
-unsafe extern "system" fn keys_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
-    match m {
-        WM_KEYDOWN | WM_SYSKEYDOWN => {
-            let v = w.0 as u16;
-            let which = CHOOSING.with_borrow(|c| c.as_ref().map_or(CLIP, |c| c.1));
-            let key = match v {
-                0x30..=0x39 | 0x41..=0x5a => Some(Key::Char(v as u8 as char)),
-                0x70..=0x87 => Some(Key::F((v - 0x6f) as u8)),
-                _ => None,
-            };
-            let result = if v == VK_ESCAPE.0 {
-                Ok(())
-            } else if v == VK_DELETE.0 {
-                chosen(which, None)
-            } else if let Some(key) = key {
-                let k = Hotkey { ctrl: down(VK_CONTROL), alt: down(VK_MENU), shift: down(VK_SHIFT), win: down(VK_LWIN) || down(VK_RWIN), key };
-                if k.steals_typing() {
-                    Err(t("Añade Ctrl, Alt o Win: si no, no podrías escribir esa letra.", "Add Ctrl, Alt or Win, or you could not type that letter.").into())
-                } else {
-                    chosen(which, Some(k))
-                }
-            } else {
-                return LRESULT(0); // aún está pulsando Ctrl, Alt...
-            };
-            match result {
-                Ok(()) => {
-                    let _ = DestroyWindow(h);
-                }
-                Err(e) => {
-                    CHOOSING.with_borrow_mut(|c| {
-                        if let Some(c) = c {
-                            c.2 = e;
-                        }
-                    });
-                    let _ = InvalidateRect(Some(h), None, true);
-                }
-            }
-        }
-        // sin esto, Alt+letra pita y abre el menú de la ventana
-        WM_SYSCHAR => {}
-        WM_SYSCOMMAND if w.0 & 0xfff0 == SC_KEYMENU as usize => {}
-        WM_PAINT => {
-            let mut p = PAINTSTRUCT::default();
-            let dc = BeginPaint(h, &mut p);
-            let (which, warn) = CHOOSING.with_borrow(|c| c.as_ref().map_or((CLIP, String::new()), |c| (c.1, c.2.clone())));
-            let what = if which == CLIP { t("guardar un clip", "save a clip") } else { t("empezar y parar de grabar", "start and stop recording") };
-            let text = format!(
-                "{} {what}.\n\n{}\n\n{warn}",
-                t("Pulsa las teclas que quieras para", "Press the keys you want to use to"),
-                t("Supr: sin atajo     Esc: dejarlo como está", "Del: no hotkey     Esc: leave it as it is")
-            );
-            let mut r = RECT::default();
-            let _ = GetClientRect(h, &mut r);
-            let _ = InflateRect(&mut r, -r.right / 20, -r.bottom / 10);
-            let mut n = NONCLIENTMETRICSW { cbSize: size_of::<NONCLIENTMETRICSW>() as u32, ..Default::default() };
-            let _ = SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, n.cbSize, Some(&mut n as *mut _ as _), Default::default());
-            let font = CreateFontIndirectW(&n.lfMessageFont);
-            let old = SelectObject(dc, font.into());
-            SetBkMode(dc, TRANSPARENT);
-            DrawTextW(dc, &mut text.encode_utf16().collect::<Vec<_>>(), &mut r, DT_WORDBREAK);
-            SelectObject(dc, old);
-            let _ = DeleteObject(font.into());
-            let _ = EndPaint(h, &p);
-        }
-        WM_DESTROY => {
-            CHOOSING.set(None);
-            if let Ok(owner) = GetWindow(h, GW_OWNER) {
-                register(owner);
-            }
-        }
-        _ => return DefWindowProcW(h, m, w, l),
+/// La ventana es otro proceso: cerrada no gasta nada.
+fn window(section: &str) {
+    if shell::show_open_window() {
+        return;
     }
-    LRESULT(0)
+    let path = STATE.with(|s| s.try_borrow().ok().and_then(|s| s.as_ref().map(|s| s.path.clone())));
+    if let (Some(path), Ok(exe)) = (path, std::env::current_exe()) {
+        if let Ok(c) = std::process::Command::new(exe).arg("--window").arg(section).arg("--config").arg(path).spawn() {
+            unsafe {
+                let _ = AllowSetForegroundWindow(c.id());
+            }
+        }
+    }
 }
 
 pub fn run(c: &Config, path: &Path, first_run: bool) -> Result<()> {
@@ -363,21 +338,13 @@ pub fn run(c: &Config, path: &Path, first_run: bool) -> Result<()> {
         let inst = GetModuleHandleW(None)?;
         let class = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: inst.into(), lpszClassName: w!("ClipdatTray"), ..Default::default() };
         RegisterClassW(&class);
-        RegisterClassW(&WNDCLASSW {
-            lpfnWndProc: Some(keys_proc),
-            hInstance: inst.into(),
-            lpszClassName: w!("ClipdatKeys"),
-            hCursor: LoadCursorW(None, IDC_ARROW)?,
-            hbrBackground: GetSysColorBrush(COLOR_WINDOW),
-            ..Default::default()
-        });
         let h = CreateWindowExW(Default::default(), class.lpszClassName, w!("Clipdat"), WS_OVERLAPPED, 0, 0, 0, 0, None, None, Some(inst.into()), None)?;
         let engine = Arc::new(Engine::start(c, false));
-        STATE.set(Some(State { engine, config: c.clone(), path: path.into(), told_error: false }));
+        STATE.set(Some(State { engine, config: c.clone(), path: path.into(), told_error: false, since: None, taken: 0, restart: false }));
         add_icon(h);
         register(h);
         if first_run {
-            choose(h, CLIP);
+            window("settings"); // no hay atajos de fábrica: lo primero es elegirlos
         }
         SetTimer(Some(h), 1, 2000, None);
         let mut m = MSG::default();

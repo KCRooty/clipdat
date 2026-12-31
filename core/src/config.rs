@@ -1,5 +1,6 @@
 //! Ajustes en un archivo de texto (clipdat.toml). Lo que falte se rellena con el valor de fábrica.
 use crate::mp4::VideoCodec;
+use crate::palette::Palette;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -16,6 +17,10 @@ pub struct Config {
     pub hotkeys: Hotkeys,
     pub video: Video,
     pub audio: Audio,
+    /// los colores que se ven ahora
+    pub theme: Palette,
+    /// las paletas del usuario
+    pub palettes: Vec<Palette>,
 }
 
 /// Vacíos hasta que el usuario elija: Clipdat no se queda con ninguna tecla por su cuenta.
@@ -47,8 +52,10 @@ pub struct Video {
 pub struct Audio {
     pub pc: bool,
     pub pc_volume: f32,
+    pub pc_mute: bool,
     pub mic: bool,
     pub mic_volume: f32,
+    pub mic_mute: bool,
     /// para interfaces de audio que meten el micro solo por un lado
     pub mic_mono: bool,
     /// micro y PC en pistas distintas, para editar
@@ -67,6 +74,8 @@ impl Default for Config {
             hotkeys: Hotkeys::default(),
             video: Video::default(),
             audio: Audio::default(),
+            theme: Palette::default(),
+            palettes: Vec::new(),
         }
     }
 }
@@ -79,7 +88,15 @@ impl Default for Video {
 
 impl Default for Audio {
     fn default() -> Self {
-        Audio { pc: true, pc_volume: 1.0, mic: true, mic_volume: 0.8, mic_mono: false, separate_tracks: false, bitrate_kbps: 192 }
+        Audio { pc: true, pc_volume: 1.0, pc_mute: false, mic: true, mic_volume: 0.8, mic_mute: false, mic_mono: false, separate_tracks: false, bitrate_kbps: 192 }
+    }
+}
+
+impl Audio {
+    /// Volumen real de (PC, micro)
+    pub fn gains(&self) -> [f32; 2] {
+        let g = |mute: bool, v: f32| if mute { 0.0 } else { v };
+        [g(self.pc_mute, self.pc_volume), g(self.mic_mute, self.mic_volume)]
     }
 }
 
@@ -121,6 +138,12 @@ impl Config {
             "h264" | "avc" => Some(VideoCodec::H264),
             _ => None,
         }
+    }
+
+    /// Si cambia algo de esto hay que rearrancar la captura. El volumen se cambia en marcha.
+    pub fn same_capture(&self, o: &Config) -> bool {
+        let still = |a: &Audio| Audio { pc_volume: 0.0, mic_volume: 0.0, pc_mute: false, mic_mute: false, ..a.clone() };
+        self.video == o.video && self.clip_seconds == o.clip_seconds && still(&self.audio) == still(&o.audio)
     }
 
     /// RAM que ocupará el búfer, aproximada
@@ -212,6 +235,15 @@ mod tests {
     fn missing_values_use_defaults_and_bad_ones_are_refused() {
         let c = Config::parse("clip_seconds = 30\n[video]\nfps = 30").unwrap();
         assert_eq!((c.clip_seconds, c.video.fps, c.video.height), (30, 30, 1080));
+        let mut d = c.clone();
+        d.audio.mic_mute = true;
+        d.audio.pc_volume = 0.1;
+        d.palettes.push(Palette { name: "Mía".into(), ..Default::default() });
+        assert_eq!(Config::parse(&d.to_text()).unwrap(), d);
+        assert!(d.same_capture(&c));
+        assert_eq!(d.audio.gains(), [0.1, 0.0]);
+        d.audio.mic = false;
+        assert!(!d.same_capture(&c));
         assert!(Config::parse("[video]\ncodec = \"vp3\"").is_err());
         assert!(Config::parse("clip_segundos = 3").is_err());
         assert!(Config::parse("[hotkeys]\nclip = \"Alt+\"").is_err());

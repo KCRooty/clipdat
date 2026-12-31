@@ -35,8 +35,9 @@ impl Line {
         self.data.extend(s.skip(skip));
     }
 
-    /// Suma el bloque que empieza en `at`.
-    fn mix(&mut self, at: i64, out: &mut [[f32; 2]], gain: f32) {
+    /// Suma el bloque que empieza en `at`. Devuelve el pico.
+    fn mix(&mut self, at: i64, out: &mut [[f32; 2]], gain: f32) -> f32 {
+        let mut peak = 0f32;
         while self.start < at && self.data.pop_front().is_some() {
             self.start += 1;
         }
@@ -46,12 +47,14 @@ impl Line {
                     self.start += 1;
                     o[0] += s[0] * gain;
                     o[1] += s[1] * gain;
+                    peak = peak.max((s[0] * gain).abs()).max((s[1] * gain).abs());
                 }
             }
         }
         if self.data.is_empty() {
             self.start = self.start.max(at + out.len() as i64);
         }
+        peak
     }
 }
 
@@ -63,7 +66,8 @@ struct Device {
 
 struct Input {
     loopback: bool,
-    gain: f32,
+    /// 0 PC, 1 micro
+    which: usize,
     mono: bool,
     device: Option<Device>,
     retry: i64,
@@ -149,13 +153,14 @@ pub fn run(shared: &Shared, a: &Settings) -> Result<()> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
-    let input = |loopback, gain, mono| Input { loopback, gain, mono, device: None, retry: 0, line: Line::default() };
+    shared.set_gains(a.gains());
+    let input = |loopback, which, mono| Input { loopback, which, mono, device: None, retry: 0, line: Line::default() };
     let mut inputs = Vec::new();
     if a.pc {
-        inputs.push(input(true, a.pc_volume, false));
+        inputs.push(input(true, 0, false));
     }
     if a.mic {
-        inputs.push(input(false, a.mic_volume, a.mic_mono));
+        inputs.push(input(false, 1, a.mic_mono));
     }
     let n = tracks(a).len();
     let mut encoders = (0..n).map(|_| Aac::new(a.bitrate_kbps)).collect::<Result<Vec<_>>>()?;
@@ -177,7 +182,8 @@ pub fn run(shared: &Shared, a: &Settings) -> Result<()> {
                 let mut m = [[0f32; 2]; BLOCK];
                 for (j, i) in inputs.iter_mut().enumerate() {
                     if n == 1 || j == k {
-                        i.line.mix(at, &mut m, i.gain);
+                        let peak = i.line.mix(at, &mut m, shared.gain(i.which));
+                        shared.peak(i.which, peak);
                     }
                 }
                 let pcm: Vec<i16> = m.iter().flatten().map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16).collect();

@@ -3,6 +3,8 @@
 //! Sin argumentos: se queda en la bandeja. `clipdat --test 10 [--pattern]`: graba 10 s, guarda el clip y dice cuánto ha gastado.
 
 #[cfg(windows)]
+mod ui;
+#[cfg(windows)]
 mod win;
 
 #[cfg(windows)]

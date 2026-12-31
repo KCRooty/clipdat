@@ -1,6 +1,6 @@
 //! MP4 propio: escribe los paquetes tal como salen de la gráfica, sin recomprimir. H.264 o HEVC, y las pistas AAC que haga falta.
 use crate::{Packet, SECOND};
-use std::io::{self, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VideoCodec {
@@ -305,6 +305,44 @@ fn trak(id: u32, t: &Track, s: &[Sample], t0: i64, end: i64, total_ms: u32) -> V
     bx(b"trak", &[&tkhd, &bx(b"edts", &[&bx(b"elst", &[&edits])]), &bx(b"mdia", &[&mdhd, &hdlr, &minf])])
 }
 
+/// Duración en segundos, leyendo solo las cabeceras. None si el archivo está a medias o no es un MP4.
+pub fn duration<R: Read + Seek>(r: &mut R) -> Option<f32> {
+    let size = r.seek(SeekFrom::End(0)).ok()?;
+    // (posición, final) de la caja que se está recorriendo: primero el archivo, luego moov
+    let (mut at, mut end) = (0u64, size);
+    while at + 8 <= end {
+        r.seek(SeekFrom::Start(at)).ok()?;
+        let mut h = [0u8; 16];
+        r.read_exact(&mut h[..8]).ok()?;
+        let (mut n, mut head) = (u32::from_be_bytes(h[..4].try_into().unwrap()) as u64, 8);
+        if n == 1 {
+            r.read_exact(&mut h[8..]).ok()?;
+            (n, head) = (u64::from_be_bytes(h[8..].try_into().unwrap()), 16);
+        } else if n == 0 {
+            n = end - at;
+        }
+        if n < head || at.saturating_add(n) > size {
+            return None; // cortado a medias
+        }
+        match &h[4..8] {
+            b"moov" => {
+                end = end.min(at.saturating_add(n));
+                at += head;
+                continue;
+            }
+            b"mvhd" => {
+                let mut b = [0u8; 32];
+                r.read_exact(&mut b).ok()?;
+                let u = |i: usize| u32::from_be_bytes(b[i..i + 4].try_into().unwrap()) as u64;
+                let (scale, d) = if b[0] == 1 { (u(20), u(24) << 32 | u(28)) } else { (u(12), u(16)) };
+                return (scale > 0).then(|| (d as f64 / scale as f64) as f32);
+            }
+            _ => at = at.checked_add(n)?,
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -343,6 +381,9 @@ mod tests {
             w.write(1, &Packet { data: vec![9; 10].into(), pts: i * 1024 * SECOND / 48000, key: true }).unwrap();
         }
         let d = w.finish(77 + SECOND / 6).unwrap().into_inner();
+        assert_eq!(duration(&mut Cursor::new(&d)), Some(0.166));
+        assert_eq!(duration(&mut Cursor::new(&d[..d.len() / 2])), None);
+        assert_eq!(duration(&mut Cursor::new(b"esto no es un video, ni de lejos")), None);
         // las cajas de primer nivel cubren el archivo exacto
         let (mut p, mut names) = (0usize, vec![]);
         while p < d.len() {

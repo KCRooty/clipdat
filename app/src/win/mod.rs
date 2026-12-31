@@ -1,6 +1,7 @@
 mod audio;
 mod encoder;
 mod gpu;
+pub mod shell;
 mod tray;
 
 use clipdat_core::config::{Config, Hotkey, Key};
@@ -10,7 +11,7 @@ use clipdat_core::{Packet, SECOND};
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -48,8 +49,11 @@ pub struct Shared {
     ring: Mutex<Ring>,
     tracks: Mutex<Vec<Track>>,
     rec: Mutex<Option<Sender<Rec>>>,
-    frames: AtomicU64,
-    dropped: AtomicU64,
+    pub frames: AtomicU64,
+    pub dropped: AtomicU64,
+    /// f32 en bits, [PC, micro]: volumen y pico desde la última vez que se miró
+    gains: [AtomicU32; 2],
+    peaks: [AtomicU32; 2],
     info: Mutex<String>,
     error: Mutex<Option<String>>,
 }
@@ -71,9 +75,40 @@ impl Shared {
             rec: Mutex::new(None),
             frames: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
+            gains: c.audio.gains().map(|g| AtomicU32::new(g.to_bits())),
+            peaks: Default::default(),
             info: Mutex::new(String::new()),
             error: Mutex::new(None),
         }
+    }
+
+    pub fn set_gains(&self, g: [f32; 2]) {
+        for (a, g) in self.gains.iter().zip(g) {
+            a.store(g.to_bits(), Relaxed);
+        }
+    }
+
+    pub fn set_gain(&self, which: usize, g: f32) {
+        self.gains[which].store(g.to_bits(), Relaxed);
+    }
+
+    pub fn gain(&self, which: usize) -> f32 {
+        f32::from_bits(self.gains[which].load(Relaxed))
+    }
+
+    pub fn peak(&self, which: usize, v: f32) {
+        // sin signo, los bits de un f32 van en el mismo orden que su valor
+        self.peaks[which].fetch_max(v.to_bits(), Relaxed);
+    }
+
+    pub fn take_peak(&self, which: usize) -> f32 {
+        f32::from_bits(self.peaks[which].swap(0, Relaxed))
+    }
+
+    /// (milisegundos guardados, bytes)
+    pub fn held(&self) -> (i64, usize) {
+        let r = self.ring.lock().unwrap();
+        (r.span() * 1000 / SECOND, r.bytes())
     }
 
     fn record(&self, track: usize, p: &Packet) {
@@ -353,8 +388,20 @@ fn write_clip(path: &Path, tracks: Vec<Track>, c: &Clip, end: i64) -> std::io::R
     std::fs::rename(&part, path)
 }
 
-/// Programa que está delante, para el nombre del archivo.
+static LAST_APP: Mutex<String> = Mutex::new(String::new());
+
+/// Programa que está delante, para el nombre del archivo. Si es la propia ventana de Clipdat, el que había antes.
 pub fn front_app() -> String {
+    let now = window_app();
+    let me = std::env::current_exe().ok().and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned())).unwrap_or_default();
+    let mut last = LAST_APP.lock().unwrap();
+    if !now.eq_ignore_ascii_case(&me) {
+        *last = now;
+    }
+    if last.is_empty() { "Clipdat".into() } else { last.clone() }
+}
+
+fn window_app() -> String {
     unsafe {
         let mut pid = 0;
         GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
@@ -404,7 +451,7 @@ fn config_path() -> PathBuf {
     }
 }
 
-fn prepare(mut c: Config) -> Config {
+pub fn prepare(mut c: Config) -> Config {
     if c.folder.as_os_str().is_empty() {
         c.folder = PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join("Videos").join("Clipdat");
     }
@@ -420,7 +467,7 @@ pub fn key_codes(h: &str) -> Option<(u32, u32)> {
     Some((m, match h.key { Key::Char(c) => c as u32, Key::F(n) => 0x6f + n as u32 }))
 }
 
-fn usage() -> (f64, f64) {
+pub fn usage() -> (f64, f64) {
     unsafe {
         let p = GetCurrentProcess();
         let mut m = PROCESS_MEMORY_COUNTERS::default();
@@ -430,6 +477,11 @@ fn usage() -> (f64, f64) {
         let s = |f: FILETIME| ((f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64) as f64 / 1e7;
         (m.WorkingSetSize as f64 / 1048576.0, s(k) + s(u))
     }
+}
+
+/// Solo para las fotos de prueba: `--page 0..4`
+fn first_page(args: &[String]) -> Option<usize> {
+    args.iter().position(|a| a == "--page").and_then(|i| args.get(i + 1)?.parse().ok())
 }
 
 fn self_test(c: &Config, secs: u64, pattern: bool, record: bool) -> i32 {
@@ -488,7 +540,10 @@ pub fn main() -> i32 {
     unsafe {
         let _ = AttachConsole(ATTACH_PARENT_PROCESS);
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        // la ventana no captura nada y necesita el otro modo de COM (arrastrar y soltar, elegir carpeta)
+        if !std::env::args().any(|a| a == "--window") {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
         if let Err(e) = MFStartup(MF_VERSION, MFSTARTUP_LITE) {
             tray::alert(&format!("Media Foundation: {e}"));
             return 1;
@@ -508,9 +563,26 @@ pub fn main() -> i32 {
         };
         return self_test(&c, n.parse().unwrap_or(10), args.iter().any(|a| a == "--pattern"), args.iter().any(|a| a == "--record"));
     }
-    // uno solo a la vez
+    if let Some(section) = after("--window") {
+        let _one = unsafe { CreateMutexW(None, true, w!("Local\\ClipdatWindow")) };
+        if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS && after("--shot").is_none() {
+            shell::show_open_window();
+            return 0;
+        }
+        return match crate::ui::run(path, loaded, section == "settings", first_page(&args), after("--shot").map(PathBuf::from), after("--zoom").and_then(|z| z.parse().ok())) {
+            Ok(()) => 0,
+            Err(e) => {
+                tray::alert(&e);
+                1
+            }
+        };
+    }
+    // uno solo a la vez: abrirlo otra vez enseña la ventana
     let _one = unsafe { CreateMutexW(None, true, w!("Local\\Clipdat")) };
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        if !shell::show_open_window() {
+            let _ = std::env::current_exe().and_then(|e| std::process::Command::new(e).args(["--window", "clips", "--config"]).arg(&path).spawn());
+        }
         return 0;
     }
     let first_run = !path.exists();

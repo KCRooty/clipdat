@@ -2,7 +2,7 @@
 
 Guarda los últimos segundos de lo que estabas jugando. Sin cuenta, sin telemetría, sin red social y sin marca de agua: el programa no se conecta a internet.
 
-Estado: base (0.0.1). Funciona en Windows. En Linux solo está la parte común; falta la captura.
+Estado: en desarrollo (0.0.1). Funciona en Windows. En Linux solo está la parte común; falta la captura.
 
 ## Qué hace ya (Windows)
 
@@ -10,14 +10,18 @@ Estado: base (0.0.1). Funciona en Windows. En Linux solo está la parte común; 
 - Graba partidas largas directamente en disco.
 - Comprime con el chip de vídeo de la gráfica (NVIDIA, AMD o Intel), en HEVC o H.264.
 - Sonido del PC y del micro, juntos o en pistas separadas.
+- Ventana con la distribución de OBS Studio: clips con miniatura, juegos, mezclador de audio en vivo, controles y barra de estado.
+- Colores a tu gusto: siete paletas de serie y cada color editable. Las tuyas se guardan y se comparten como texto.
 - Icono en la bandeja, avisos, español e inglés.
 - Sigue grabando si se apaga un monitor, cambia la resolución o cambias de auriculares.
 
-No viene con ningún atajo puesto: la primera vez te pide que pulses el que quieras. Se cambia en el menú del icono.
+No viene con ningún atajo puesto: la primera vez se abren los ajustes para que elijas el que quieras.
+
+La ventana es un proceso aparte: al cerrarla deja de gastar y Clipdat sigue guardando en segundo plano.
 
 ## Ajustes
 
-Menú del icono > Ajustes. Es un archivo de texto, `%APPDATA%\Clipdat\clipdat.toml`. Si pones un `clipdat.toml` al lado del exe, usa ese.
+Botón Ajustes de la ventana o del icono. También se pueden cambiar a mano: es un archivo de texto, `%APPDATA%\Clipdat\clipdat.toml`. Si pones un `clipdat.toml` al lado del exe, usa ese.
 
 ## Compilar
 
@@ -31,10 +35,26 @@ Para probar cambios sin esperar a la optimización final: `cargo build --profile
 ## Cómo está hecho
 
 - `core`: búfer, escritor de MP4 y ajustes. No usa nada del sistema operativo.
+- `app/src/ui`: la ventana (egui). Las reglas de diseño están en `DESIGN.md`.
 - `app/src/win`: captura (Windows.Graphics.Capture), conversión y codificación (Direct3D 11 y Media Foundation), sonido (WASAPI) y bandeja.
 
 Los fotogramas no salen de la gráfica hasta que están comprimidos.
 
+## Paletas
+
+En Ajustes > Apariencia, «Copiar paleta» la deja en el portapapeles así, lista para pasársela a alguien:
+
+    name = "Static Forge"
+
+    [colors]
+    window = "#15131C"
+    panel = "#1F1C2A"
+    accent = "#5E45D6"
+
+Los colores que falten salen de Yami. Si una combinación cuesta de leer, los ajustes lo avisan.
+
 ## Licencia
 
 GPL-3.0-or-later. Static Forge.
+
+Seis de las paletas siguen los colores de los temas de OBS Studio. Clipdat no tiene relación con el proyecto OBS.

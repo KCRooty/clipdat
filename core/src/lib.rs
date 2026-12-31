@@ -1,6 +1,7 @@
 //! Lo que Clipdat comparte entre Windows y Linux. Aquí no entra ninguna API del sistema.
 pub mod config;
 pub mod mp4;
+pub mod palette;
 pub mod ring;
 
 use std::sync::Arc;

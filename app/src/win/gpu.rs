@@ -112,7 +112,7 @@ unsafe extern "system" fn each_monitor(m: HMONITOR, _: HDC, _: *mut RECT, out: L
     true.into()
 }
 
-fn monitors() -> Vec<HMONITOR> {
+pub fn monitors() -> Vec<HMONITOR> {
     let mut v: Vec<HMONITOR> = Vec::new();
     unsafe {
         let _ = EnumDisplayMonitors(None, None, Some(each_monitor), LPARAM(&mut v as *mut _ as isize));
